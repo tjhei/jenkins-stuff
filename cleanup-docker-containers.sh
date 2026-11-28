@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+
+usage() {
+    printf 'Usage: %s [--dry-run] [--watch]\n' "${0##*/}"
+    printf 'List all Docker containers, remove exited ones, and kill containers running for more than 10 hours.\n'
+    printf 'Use --watch to run immediately and repeat every 10 minutes.\n'
+    printf 'Use --dry-run to preview the actions. Requires Docker and GNU date.\n'
+}
+
+dry_run=false
+watch=false
+for option in "$@"; do
+    case "$option" in
+        --dry-run) dry_run=true ;;
+        --watch) watch=true ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+
+cleanup() {
+    local containers now cutoff id name state status started_at started action reason
+    local result=0
+
+    containers=$(docker container ls --all --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.Status}}') || return 1
+    printf 'CONTAINER ID\tNAME\tSTATUS\n'
+    [[ -n $containers ]] || return 0
+    printf '%s\n' "$containers"
+
+    now=$(date +%s) || return 1
+    cutoff=$((now - 10 * 60 * 60))
+
+    while IFS=$'\t' read -r id name _; do
+        if ! state=$(docker container inspect --format '{{.State.Status}} {{.State.StartedAt}}' "$id"); then
+            result=1
+            continue
+        fi
+        read -r status started_at <<< "$state"
+
+        case "$status" in
+            exited)
+                action='rm'
+                reason='exited'
+                ;;
+            running)
+                if [[ -z $started_at ]] || ! started=$(date --date="$started_at" +%s); then
+                    printf 'Could not parse the start time for %s (%s).\n' "$name" "$id" >&2
+                    result=1
+                    continue
+                fi
+                (( started < cutoff )) || continue
+                action='kill'
+                reason='running for more than 10 hours'
+                ;;
+            *) continue ;;
+        esac
+
+        if "$dry_run"; then
+            printf 'Would run docker container %s %s (%s, %s)\n' "$action" "$id" "$name" "$reason"
+        else
+            printf 'Running docker container %s %s (%s, %s)\n' "$action" "$id" "$name" "$reason"
+            docker container "$action" "$id" || result=1
+        fi
+    done <<< "$containers"
+
+    return "$result"
+}
+
+if ! "$watch"; then
+    cleanup
+    exit "$?"
+fi
+
+while true; do
+    cleanup || printf 'Cleanup encountered errors. Retrying in 10 minutes.\n' >&2
+    sleep 600 || exit 1
+done
