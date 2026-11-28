@@ -1,10 +1,10 @@
-#!/usr/bin/env bash
+#!/bin/sh
 
 usage() {
     printf 'Usage: %s [--dry-run] [--watch]\n' "${0##*/}"
     printf 'List all Docker containers, remove exited ones, and kill containers running for more than 10 hours.\n'
     printf 'Use --watch to run immediately and repeat every 10 minutes.\n'
-    printf 'Use --dry-run to preview the actions. Requires Docker and GNU date.\n'
+    printf 'Use --dry-run to preview the actions. Requires Docker and BusyBox or GNU date.\n'
 }
 
 dry_run=false
@@ -18,24 +18,23 @@ for option in "$@"; do
     esac
 done
 
-cleanup() {
-    local containers now cutoff id name state status started_at started action reason
-    local result=0
-
+cleanup() (
     containers=$(docker container ls --all --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.Status}}') || return 1
     printf 'CONTAINER ID\tNAME\tSTATUS\n'
-    [[ -n $containers ]] || return 0
+    [ -n "$containers" ] || return 0
     printf '%s\n' "$containers"
 
     now=$(date +%s) || return 1
     cutoff=$((now - 10 * 60 * 60))
+    tab=$(printf '\t')
+    result=0
 
-    while IFS=$'\t' read -r id name _; do
+    while IFS="$tab" read -r id name _status_text; do
         if ! state=$(docker container inspect --format '{{.State.Status}} {{.State.StartedAt}}' "$id"); then
             result=1
             continue
         fi
-        read -r status started_at <<< "$state"
+        status=${state%% *}
 
         case "$status" in
             exited)
@@ -43,12 +42,16 @@ cleanup() {
                 reason='exited'
                 ;;
             running)
-                if [[ -z $started_at ]] || ! started=$(date --date="$started_at" +%s); then
+                # BusyBox date accepts UTC timestamps in YYYY-MM-DD HH:MM:SS form.
+                started_at=${state#* }
+                started_at=${started_at%Z}
+                started_at=${started_at%%.*}
+                if [ -z "$started_at" ] || ! started=$(date -u -d "${started_at%%T*} ${started_at#*T}" +%s); then
                     printf 'Could not parse the start time for %s (%s).\n' "$name" "$id" >&2
                     result=1
                     continue
                 fi
-                (( started < cutoff )) || continue
+                [ "$started" -lt "$cutoff" ] || continue
                 action='kill'
                 reason='running for more than 10 hours'
                 ;;
@@ -61,10 +64,12 @@ cleanup() {
             printf 'Running docker container %s %s (%s, %s)\n' "$action" "$id" "$name" "$reason"
             docker container "$action" "$id" || result=1
         fi
-    done <<< "$containers"
+    done <<EOF
+$containers
+EOF
 
     return "$result"
-}
+)
 
 if ! "$watch"; then
     cleanup
