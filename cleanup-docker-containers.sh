@@ -2,7 +2,7 @@
 
 usage() {
     printf 'Usage: %s [--dry-run] [--watch]\n' "${0##*/}"
-    printf 'List all Docker containers, remove exited ones, and kill containers running for more than 10 hours.\n'
+    printf 'List all Docker containers, remove exited ones, and kill and remove containers running for more than 10 hours.\n'
     printf 'Use --watch to run immediately and repeat every 10 minutes.\n'
     printf 'Use --dry-run to preview the actions. Requires Docker and BusyBox or GNU date.\n'
 }
@@ -60,9 +60,19 @@ cleanup() (
 
         if "$dry_run"; then
             printf 'Would run docker container %s %s (%s, %s)\n' "$action" "$id" "$name" "$reason"
+            if [ "$action" = kill ]; then
+                printf 'Would run docker container rm %s (%s, after kill)\n' "$id" "$name"
+            fi
         else
             printf 'Running docker container %s %s (%s, %s)\n' "$action" "$id" "$name" "$reason"
-            docker container "$action" "$id" || result=1
+            if docker container "$action" "$id"; then
+                if [ "$action" = kill ]; then
+                    printf 'Running docker container rm %s (%s, after kill)\n' "$id" "$name"
+                    docker container rm "$id" || result=1
+                fi
+            else
+                result=1
+            fi
         fi
     done <<EOF
 $containers
